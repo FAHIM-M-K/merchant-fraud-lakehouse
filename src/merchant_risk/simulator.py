@@ -51,7 +51,8 @@ class Merchant:
 
 def write_json(path, value):
     path.write_text(
-        json.dumps(value, default=lambda d: d.isoformat(), sort_keys=True) + "\n",
+        json.dumps(value, default=lambda d: d.isoformat(), sort_keys=True, indent=2)
+        + "\n",
         encoding="utf-8",
     )
 
