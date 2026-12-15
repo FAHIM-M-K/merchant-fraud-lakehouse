@@ -132,16 +132,18 @@ WHERE p.check_status = 'VALID';
 
 -- COMMAND ----------
 
+-- In merchant CDC rows, record_id is the merchant's source primary key.
 -- Start each merchant on their first observed day and include inactive days.
 CREATE OR REPLACE VIEW merchant_calendar AS
 SELECT p.dataset_id, p.merchant_id,
        explode(sequence(p.first_day, d.last_date)) AS business_date
 FROM (
-    SELECT dataset_id, merchant_id, min(greatest(CAST(source_at AS DATE), CAST(available_at AS DATE))) AS first_day
+    SELECT c.dataset_id, c.record_id AS merchant_id,
+           min(greatest(CAST(c.source_at AS DATE), CAST(c.available_at AS DATE))) AS first_day
     FROM payment_risk.fraud_silver.operational_changes c
     LEFT SEMI JOIN payment_risk.fraud_silver.event_ingestion_runs s USING (dataset_id, release_id)
     WHERE c.source_table = 'merchants' AND c.operation = 'INSERT'
-    GROUP BY dataset_id, merchant_id
+    GROUP BY c.dataset_id, c.record_id
 ) p
 JOIN committed_dates d USING (dataset_id)
 WHERE p.first_day <= d.last_date;
