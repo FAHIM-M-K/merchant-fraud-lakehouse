@@ -54,7 +54,18 @@ contracts = {
         {"before_json", "after_json"},
     ),
 }
-key = ("dataset_id", "stream", "event_id")
+lineage_columns = {
+    "dataset_id": "STRING",
+    "stream": "STRING",
+    "event_id": "STRING",
+    "batch_date": "DATE",
+    "source_at": "TIMESTAMP",
+    "available_at": "TIMESTAMP",
+    "captured_at": "TIMESTAMP",
+    "source_file": "STRING",
+    "ingest_run_id": "STRING",
+    "release_id": "STRING",
+}
 
 # COMMAND ----------
 
@@ -149,10 +160,29 @@ def validate(stream, parsed, nullable):
     return reason.when(event["refund_type"] != "full", "INVALID_REFUND_TYPE")
 
 
+def create_event_tables():
+    # Use the same column definitions for JSON parsing and Delta table creation.
+    # SQL IF NOT EXISTS preserves any writes from a previous attempt.
+    for table, schema, _ in contracts.values():
+        payload_columns = dict(field.strip().split() for field in schema.split(","))
+        columns = lineage_columns | {
+            name: data_type
+            for name, data_type in payload_columns.items()
+            if name not in lineage_columns
+        }
+        create_event_table(table, columns)
+    create_event_table(
+        "event_quarantine",
+        lineage_columns | {"quarantine_reason": "STRING", "payload": "STRING"},
+    )
+
+
+def create_event_table(table, columns):
+    definition = ", ".join(f"{name} {data_type}" for name, data_type in columns.items())
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {silver}.{table} ({definition}) USING DELTA")
+
+
 def merge_events(table, rows):
-    # The empty write creates an absent table from the explicit parsed schema.
-    if not spark.catalog.tableExists(table):
-        rows.limit(0).write.format("delta").mode("errorifexists").saveAsTable(table)
     rows.createOrReplaceTempView("silver_event_batch")
     spark.sql(f"""
         MERGE INTO {table} AS target
@@ -178,16 +208,7 @@ def transform_stream(batch, stream, table, schema, nullable):
         "quarantine_reason", validate(stream, parsed, nullable)
     ).persist(StorageLevel.DISK_ONLY)
 
-    dimensions = (
-        *key,
-        "batch_date",
-        "source_at",
-        "available_at",
-        "captured_at",
-        "source_file",
-        "ingest_run_id",
-        "release_id",
-    )
+    dimensions = tuple(lineage_columns)
     try:
         counts = {
             row["quarantined"]: row["count"]
@@ -306,4 +327,5 @@ def transform_available():
         transform_release(release)
 
 
+create_event_tables()
 transform_available()
