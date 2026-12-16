@@ -4,11 +4,12 @@
 # MAGIC Replay reproduces the model run on its pinned historical features.
 # MAGIC Daily mode scores one completed cutoff and keeps review history in Delta.
 # MAGIC Use one job writer. The model includes the preprocessing used in training.
-# MAGIC For an interactive run, run the widget cell first, fill in the notebook
-# MAGIC widgets, then run the remaining cells. Jobs pass task parameters directly.
+# MAGIC Run All replays the pinned demo model by default.
+# MAGIC Daily jobs must pass an explicit model_uri task parameter.
 
 # COMMAND ----------
 
+REPLAY_MODEL_URI = "models:/m-58e98abb264749b09e9f2e2f199fc5f9"
 dbutils.widgets.dropdown("mode", "replay", ["replay", "daily"])
 dbutils.widgets.text("dataset_id", "merchant_full_42")
 dbutils.widgets.text("model_uri", "")
@@ -28,18 +29,31 @@ GOLD = "payment_risk.fraud_gold"
 KEY = ["dataset_id", "merchant_id", "score_date"]
 spark.sql("SET TIME ZONE 'UTC'")
 
+
+def resolve_model_uri(value, mode):
+    uri = value.strip().strip("`").strip()
+    if not uri:
+        if mode == "replay":
+            return REPLAY_MODEL_URI
+        raise ValueError("Set model_uri to the approved model for daily scoring.")
+    # Accept a model ID copied from MLflow or a URI copied from escaped Markdown.
+    uri = uri.replace(r"models\:/", "models:/", 1)
+    if uri.startswith("m-"):
+        uri = f"models:/{uri}"
+    if not uri.startswith("models:/m-") or not uri.removeprefix("models:/m-"):
+        raise ValueError(
+            "Enter a logged MLflow model ID. In replay mode, leave it blank to use the demo model."
+        )
+    return uri
+
+
 mode = dbutils.widgets.get("mode")
 dataset_id = dbutils.widgets.get("dataset_id").strip()
-model_uri = dbutils.widgets.get("model_uri").strip()
+model_uri = resolve_model_uri(dbutils.widgets.get("model_uri"), mode)
 requested_date = dbutils.widgets.get("score_date").strip()
 if not dataset_id:
     raise ValueError(
         "Set dataset_id in the notebook widget or Lakeflow task parameters."
-    )
-if not model_uri.startswith("models:/m-"):
-    raise ValueError(
-        "Set model_uri to the logged MLflow URI (models:/m-...) in the notebook "
-        "widget or Lakeflow task parameters, then rerun."
     )
 if mode == "replay" and requested_date:
     raise ValueError(
