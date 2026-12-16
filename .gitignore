@@ -6,4 +6,6 @@ __pycache__/
 data/
 mlruns/
 .databricks/
-dashboard/
+
+**/.pbi/cache.abf
+**/.pbi/localSettings.json

@@ -1,0 +1,52 @@
+name: Pipeline CI and delivery
+
+on:
+  push:
+    branches-ignore:
+      - databricks-release
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Check Python source
+        run: python -m ruff check notebooks src tests
+      - name: Test pipeline behavior
+        run: python -m unittest discover -s tests -v
+
+  deliver:
+    name: Deliver to Databricks
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Promote the tested commit
+        shell: bash
+        run: |
+          git fetch --no-tags origin refs/heads/main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo 'A newer main commit is available. Its own CI run will decide whether to promote it.'
+            exit 0
+          fi
+          git push origin "$GITHUB_SHA:refs/heads/databricks-release"
