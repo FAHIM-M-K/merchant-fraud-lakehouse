@@ -4,6 +4,15 @@
 # MAGIC Replay reproduces the model run on its pinned historical features.
 # MAGIC Daily mode scores one completed cutoff and keeps review history in Delta.
 # MAGIC Use one job writer. The model includes the preprocessing used in training.
+# MAGIC For an interactive run, run the widget cell first, fill in the notebook
+# MAGIC widgets, then run the remaining cells. Jobs pass task parameters directly.
+
+# COMMAND ----------
+
+dbutils.widgets.dropdown("mode", "replay", ["replay", "daily"])
+dbutils.widgets.text("dataset_id", "merchant_full_42")
+dbutils.widgets.text("model_uri", "")
+dbutils.widgets.text("score_date", "")
 
 # COMMAND ----------
 
@@ -19,17 +28,18 @@ GOLD = "payment_risk.fraud_gold"
 KEY = ["dataset_id", "merchant_id", "score_date"]
 spark.sql("SET TIME ZONE 'UTC'")
 
-dbutils.widgets.dropdown("mode", "replay", ["replay", "daily"])
-dbutils.widgets.text("dataset_id", "merchant_full_42")
-dbutils.widgets.text("model_uri", "")
-dbutils.widgets.text("score_date", "")
 mode = dbutils.widgets.get("mode")
 dataset_id = dbutils.widgets.get("dataset_id").strip()
 model_uri = dbutils.widgets.get("model_uri").strip()
 requested_date = dbutils.widgets.get("score_date").strip()
-if not model_uri.startswith("models:/m-") or not dataset_id:
+if not dataset_id:
     raise ValueError(
-        "Supply the exact logged model URI (models:/m-...) and dataset_id."
+        "Set dataset_id in the notebook widget or Lakeflow task parameters."
+    )
+if not model_uri.startswith("models:/m-"):
+    raise ValueError(
+        "Set model_uri to the logged MLflow URI (models:/m-...) in the notebook "
+        "widget or Lakeflow task parameters, then rerun."
     )
 if mode == "replay" and requested_date:
     raise ValueError(
