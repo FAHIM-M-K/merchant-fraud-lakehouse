@@ -46,10 +46,13 @@ jobs:
       - name: Validate the Databricks connection and bundle
         env:
           DATABRICKS_AUTH_TYPE: oauth-m2m
-          DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
-          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
         run: |
+          : "${DATABRICKS_HOST:?Set the DATABRICKS_HOST repository secret}"
+          : "${DATABRICKS_CLIENT_ID:?Set the DATABRICKS_CLIENT_ID repository secret}"
+          : "${DATABRICKS_CLIENT_SECRET:?Set the DATABRICKS_CLIENT_SECRET repository secret}"
           databricks current-user me > /dev/null
           databricks workspace list / > /dev/null
           databricks bundle validate --target prod --strict
@@ -57,7 +60,7 @@ jobs:
         if: vars.DATABRICKS_DEPLOY_ENABLED == 'true'
         env:
           DATABRICKS_AUTH_TYPE: oauth-m2m
-          DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
-          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
         run: databricks bundle deploy --target prod
