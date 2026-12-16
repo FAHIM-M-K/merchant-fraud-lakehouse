@@ -6,9 +6,32 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$databricksCli = $null
+foreach ($candidate in (Get-Command databricks -CommandType Application -All -ErrorAction SilentlyContinue)) {
+    try {
+        # Windows PowerShell treats native stderr as an error even on exit 0.
+        $ErrorActionPreference = 'Continue'
+        $versionOutput = & $candidate.Source --version 2>&1
+        $versionExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = 'Stop'
+    }
+    # A legacy launcher can forward to the new CLI and lose its exit code.
+    # Select an executable that reports the modern version directly.
+    if ($versionExitCode -eq 0 -and
+        ($versionOutput -join "`n").Trim() -match '\ADatabricks CLI v(\d+\.\d+\.\d+)(?:[-+]\S+)?\z' -and
+        [version]$Matches[1] -ge [version]'0.205.0') {
+        $databricksCli = $candidate.Source
+        break
+    }
+}
+if (-not $databricksCli) {
+    throw 'A standalone Databricks CLI version 0.205.0 or newer must be on PATH.'
+}
+
 function Invoke-DatabricksFileCommand {
     param([string[]]$Arguments)
-    & databricks fs @Arguments --profile $Profile
+    & $databricksCli fs @Arguments --profile $Profile
     if ($LASTEXITCODE -ne 0) {
         throw "Databricks file command failed: $($Arguments[0])"
     }

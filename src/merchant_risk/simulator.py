@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import re
+import shutil
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -316,7 +318,8 @@ class Simulator:
         }
         self.due[report_day].append((when, "dispute", m.key, -amount, row))
         resolve_day = report_day + rng.randrange(5, 25)
-        if resolve_day < REPLAY_DAYS:
+        # Keep the archived run's cutoff for old purchases, including its RNG draws.
+        if day >= REPLAY_DAYS or resolve_day < REPLAY_DAYS:
             at = self.at(resolve_day, 16)
             won = rng.random() < (0.22 if episode else 0.38)
             update = {
@@ -331,7 +334,8 @@ class Simulator:
 
     def schedule_payout(self, merchant, day, payouts):
         amount = self.balances[merchant.key]
-        if amount <= 0 or day + 1 >= REPLAY_DAYS:
+        # The archive ended with an observation-only day and no next-day payout.
+        if amount <= 0 or day == REPLAY_DAYS - 1:
             return
         next_morning = self.at(day + 1, 7)
         if merchant.payout_schedule == "weekly" and next_morning.weekday() != 0:
@@ -392,7 +396,7 @@ class Simulator:
                 operations.extend(self.onboard(m, day))
             if m.account_change == day and day > m.onboard_day:
                 operations.extend(self.rotate_account(m, day))
-            if day < SALES_DAYS:
+            if day < SALES_DAYS or day >= REPLAY_DAYS:
                 self.create_purchases(m, day, streams["payments"])
             self.schedule_payout(m, day, streams["payouts"])
         closing = sum(self.balances.values())
@@ -430,6 +434,25 @@ def write_batch(directory, streams, operations, ledger):
         "operations": len(operations),
         "balance": ledger,
     }
+
+
+def write_summary(directory, sim, batches):
+    attempts = sorted(sim.attempts[m.key] for m in sim.merchants)
+    write_json(
+        directory / "summary.json",
+        {
+            "merchant_count": len(sim.merchants),
+            "events": dict(sim.totals),
+            "merchant_attempts_p50": attempts[len(attempts) // 2],
+            "merchant_attempts_p10": attempts[len(attempts) // 10],
+            "merchant_attempts_p90": attempts[len(attempts) * 9 // 10],
+            "merchants_with_disputes": len(sim.disputed_merchants),
+            "final_balance_cents": sum(sim.balances.values()),
+            "max_merchants_with_negative_balance": max(
+                b["balance"]["merchants_with_negative_balance"] for b in batches
+            ),
+        },
+    )
 
 
 def generate(output: Path, seed: int, profile: str, start: date, dataset_id: str):
@@ -477,22 +500,79 @@ def generate(output: Path, seed: int, profile: str, start: date, dataset_id: str
                 if m.risk_start is not None
             ],
         )
-        attempts = sorted(sim.attempts[m.key] for m in sim.merchants)
-        write_json(
-            staged / "summary.json",
-            {
-                "merchant_count": len(sim.merchants),
-                "events": dict(sim.totals),
-                "merchant_attempts_p50": attempts[len(attempts) // 2],
-                "merchant_attempts_p10": attempts[len(attempts) // 10],
-                "merchant_attempts_p90": attempts[len(attempts) * 9 // 10],
-                "merchants_with_disputes": len(sim.disputed_merchants),
-                "final_balance_cents": sum(sim.balances.values()),
-                "max_merchants_with_negative_balance": max(
-                    b["balance"]["merchants_with_negative_balance"] for b in manifest
-                ),
-            },
-        )
+        write_summary(staged, sim, manifest)
+        staged.rename(output)
+
+
+def continue_simulation(source: Path, output: Path, through: date):
+    """Replay the archive to recover simulator state and write only new days."""
+    if output.exists():
+        raise FileExistsError(f"Target already exists: {output}")
+    source = source.resolve()
+    if output.resolve().is_relative_to(source):
+        raise ValueError("Choose a separate output directory outside the source dataset.")
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    history = manifest["batches"]
+    archived_days = len(history)
+    if (
+        manifest["format_version"] != 1
+        or manifest["sales_days"] != SALES_DAYS
+        or archived_days < REPLAY_DAYS
+    ):
+        raise ValueError("Continuation requires a complete simulation archive.")
+    start = date.fromisoformat(manifest["start_date"])
+    through_day = (through - start).days
+    if through_day < archived_days:
+        raise ValueError("--through must be later than the last archived day.")
+    sim = Simulator(manifest["seed"], manifest["profile"], start, manifest["dataset_id"])
+    batch_files = [f"{stream}.parquet" for stream in SCHEMAS] + [
+        "operational_changes.json"
+    ]
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        dir=output.parent, prefix=".simulator-"
+    ) as scratch:
+        staged = Path(scratch) / "output"
+        batches = staged / "batches"
+        batches.mkdir(parents=True)
+        for day in range(through_day + 1):
+            streams, operations, ledger = sim.run_day(day)
+            batch_date = sim.at(day).date().isoformat()
+            destination = batches / batch_date
+            if day >= archived_days:
+                summary = write_batch(destination, streams, operations, ledger)
+                history.append({"date": batch_date, **summary})
+                continue
+
+            archived = history[day]
+            original_batch = source / "batches" / batch_date
+            counts = {stream: len(rows) for stream, rows in streams.items()}
+            original_operations = json.loads(
+                (original_batch / "operational_changes.json").read_text(encoding="utf-8")
+            )
+            if (
+                archived["date"] != batch_date
+                or archived["row_counts"] != counts
+                or archived["balance"] != ledger
+                or original_operations
+                != json.loads(json.dumps(operations, default=datetime.isoformat))
+            ):
+                raise ValueError(f"Simulation cannot reproduce archived state on {batch_date}.")
+
+            destination.mkdir()
+            for name in batch_files:
+                original = original_batch / name
+                if file_digest(original) != archived["files"][name]:
+                    raise ValueError(f"Archived checksum mismatch: {original}")
+                try:
+                    os.link(original, destination / name)
+                except OSError:
+                    shutil.copyfile(original, destination / name)
+
+        write_json(staged / "manifest.json", manifest)
+        shutil.copyfile(source / "scenario_truth.json", staged / "scenario_truth.json")
+        write_summary(staged, sim, history)
         staged.rename(output)
 
 
@@ -503,7 +583,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--start-date", type=date.fromisoformat, default=date(2025, 1, 1)
     )
-    parser.add_argument("--dataset-id", required=True)
+    dataset = parser.add_mutually_exclusive_group(required=True)
+    dataset.add_argument("--dataset-id")
+    dataset.add_argument("--continue-from", type=Path, help="Path to the existing dataset")
+    parser.add_argument("--through", type=date.fromisoformat, help="Last day of the continuation")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--postgres-db",
@@ -511,7 +594,14 @@ if __name__ == "__main__":
     )
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     args = parser.parse_args()
-    generate(args.output, args.seed, args.profile, args.start_date, args.dataset_id)
+    if args.continue_from:
+        if not args.through:
+            parser.error("--continue-from requires --through")
+        continue_simulation(args.continue_from, args.output, args.through)
+    else:
+        if args.through:
+            parser.error("--through requires --continue-from")
+        generate(args.output, args.seed, args.profile, args.start_date, args.dataset_id)
     print((args.output / "summary.json").read_text(encoding="utf-8").strip())
     if args.postgres_db:
         from .source_replay import load
