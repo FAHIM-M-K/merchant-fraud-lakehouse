@@ -2,18 +2,11 @@
 # MAGIC %md
 # MAGIC # Score the merchant review queue
 # MAGIC Replay reproduces the model run on its pinned historical features.
-# MAGIC Daily mode scores one completed cutoff and keeps review history in Delta.
+# MAGIC Daily mode scores one completed cutoff after the model's evaluation window.
+# MAGIC Run Gold reporting and Gold features before daily scoring.
 # MAGIC Use one job writer. The model includes the preprocessing used in training.
 # MAGIC Edit the scoring settings at the top of this file in your local checkout,
 # MAGIC sync the Databricks Git folder, and run the notebook.
-
-# COMMAND ----------
-
-# Scoring settings
-MODE = "daily"  # "replay" for the held-out test period or "daily" for one cutoff.
-DATASET_ID = "merchant_full_42"
-MODEL_URI = "models:/m-58e98abb264749b09e9f2e2f199fc5f9"
-SCORE_DATE = ""  # Keep blank for replay or to use the latest committed day in daily mode.
 
 # COMMAND ----------
 
@@ -24,6 +17,14 @@ import mlflow.sklearn
 import numpy as np
 import pandas as pd
 from pyspark.sql import functions as F
+
+# COMMAND ----------
+
+# Scoring settings
+MODE = "daily"  # "replay" for the held-out test period or "daily" for one cutoff.
+DATASET_ID = "merchant_full_42"
+MODEL_URI = "models:/m-58e98abb264749b09e9f2e2f199fc5f9"
+SCORE_DATE = ""  # Daily uses the latest committed day when blank. Replay requires blank.
 
 GOLD = "payment_risk.fraud_gold"
 KEY = ["dataset_id", "merchant_id", "score_date"]
@@ -107,18 +108,18 @@ def rank_queue(ordered_rows, last_review, limit, cooldown):
         yield day_rank, selected, False
 
 
+def replay_labels():
+    return at_version("merchant_fraud_labels", params["labels_delta_version"]).where(
+        (F.col("dataset_id") == dataset_id)
+        & (F.col("label_version") == params["label_version"])
+        & (F.col("evaluation_period") == "test")
+        & (F.col("label_status") == "MATURE")
+    )
+
+
 def read_replay_features():
     version = int(params["features_delta_version"])
-    targets = (
-        at_version("merchant_fraud_labels", params["labels_delta_version"])
-        .where(
-            (F.col("dataset_id") == dataset_id)
-            & (F.col("label_version") == params["label_version"])
-            & (F.col("evaluation_period") == "test")
-            & (F.col("label_status") == "MATURE")
-        )
-        .select(*KEY, "fraud_label")
-    )
+    targets = replay_labels().select(*KEY, "fraud_label")
     return (
         version,
         at_version("merchant_risk_features", version).join(
@@ -140,6 +141,21 @@ def daily_inputs(table):
     day = date.fromisoformat(requested_date) if requested_date else coverage.last_date
     if day > coverage.last_date:
         raise ValueError("The requested cutoff has no committed data yet.")
+    evaluation_end = params.get("test_outcome_end")
+    if evaluation_end:
+        evaluation_end = date.fromisoformat(evaluation_end)
+    else:
+        evaluation_end = replay_labels().agg(F.max("outcome_end")).first()[0]
+    if evaluation_end is None:
+        raise ValueError(
+            "Cannot determine the last outcome date of the model's test window."
+        )
+    if day <= evaluation_end:
+        message = f"Daily scoring starts on {evaluation_end + timedelta(days=1)}."
+        if requested_date:
+            raise ValueError(message)
+        print(f"Waiting for a committed cutoff. {message}")
+        return None
     history = spark.table(table).where(F.col("dataset_id") == dataset_id)
     latest = history.agg(F.max("score_date")).first()[0]
     if latest is not None and day < latest:
@@ -149,6 +165,14 @@ def daily_inputs(table):
     if latest == day:
         print(f"Daily queue already written for {dataset_id} on {day}.")
         return None
+    if not spark.catalog.tableExists(f"{GOLD}.merchant_feature_coverage") or not (
+        spark.table(f"{GOLD}.merchant_feature_coverage")
+        .where((F.col("dataset_id") == dataset_id) & (F.col("last_date") >= day))
+        .take(1)
+    ):
+        raise ValueError(
+            f"Gold features are missing for {day}. Run Gold reporting and features first."
+        )
     previous = (
         history.where(
             F.col("selected")

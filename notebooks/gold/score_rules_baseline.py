@@ -1,8 +1,9 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Rules benchmark
-# MAGIC The policy uses one point per signal. Freeze its thresholds on development
-# MAGIC days, then replay each evaluation period with an empty review history.
+# MAGIC Run after Gold features. Freeze thresholds for each dataset once its
+# MAGIC development period is complete, then replay each evaluation period with
+# MAGIC an empty review history. Each signal contributes one point.
 
 # COMMAND ----------
 
@@ -14,20 +15,31 @@ policy_version = "rules_v1"
 # COMMAND ----------
 
 # MAGIC %sql
-# MAGIC SELECT assert_true(count(*) > 0 AND min(datediff(last_date, first_date)) >= 179,
-# MAGIC                    'Complete development days 1 through 180 before freezing thresholds')
-# MAGIC FROM payment_risk.fraud_gold.committed_dates;
+# MAGIC CREATE OR REPLACE TEMP VIEW rules_development_thresholds AS
+# MAGIC SELECT f.dataset_id, count(*) AS development_rows,
+# MAGIC        percentile_approx(f.sales_growth, 0.90) AS sales_growth_limit,
+# MAGIC        percentile_approx(f.decline_rate_change, 0.90) AS decline_change_limit
+# MAGIC FROM payment_risk.fraud_gold.merchant_risk_features f
+# MAGIC JOIN payment_risk.fraud_gold.merchant_feature_coverage c USING (dataset_id)
+# MAGIC JOIN payment_risk.fraud_gold.committed_dates d USING (dataset_id)
+# MAGIC WHERE datediff(c.last_date, d.first_date) >= 179
+# MAGIC   AND f.simulation_day BETWEEN 36 AND 180 AND NOT f.short_history
+# MAGIC GROUP BY f.dataset_id;
 
 # COMMAND ----------
 
 # MAGIC %sql
 # MAGIC CREATE TABLE IF NOT EXISTS payment_risk.fraud_gold.rules_v1_thresholds USING DELTA AS
-# MAGIC SELECT dataset_id, count(*) AS development_rows,
-# MAGIC        percentile_approx(sales_growth, 0.90) AS sales_growth_limit,
-# MAGIC        percentile_approx(decline_rate_change, 0.90) AS decline_change_limit
-# MAGIC FROM payment_risk.fraud_gold.merchant_risk_features
-# MAGIC WHERE simulation_day BETWEEN 36 AND 180 AND NOT short_history
-# MAGIC GROUP BY dataset_id;
+# MAGIC SELECT * FROM rules_development_thresholds WHERE false;
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC MERGE INTO payment_risk.fraud_gold.rules_v1_thresholds t
+# MAGIC USING rules_development_thresholds s
+# MAGIC ON t.dataset_id = s.dataset_id
+# MAGIC WHEN NOT MATCHED AND s.sales_growth_limit IS NOT NULL AND s.decline_change_limit IS NOT NULL
+# MAGIC THEN INSERT *;
 
 # COMMAND ----------
 
@@ -66,10 +78,16 @@ def replay_reviews(candidates):
 
 features = spark.table(f"{gold}.merchant_risk_features")
 thresholds = spark.table(f"{gold}.rules_v1_thresholds")
+ready_datasets = spark.sql(f"""
+    SELECT c.dataset_id
+    FROM {gold}.merchant_feature_coverage c
+    JOIN {gold}.committed_dates d USING (dataset_id)
+    WHERE datediff(c.last_date, d.first_date) >= 179
+""")
+if not ready_datasets.take(1):
+    raise ValueError("Complete development days 1 through 180 before freezing thresholds.")
 uncovered = (
-    features.select("dataset_id")
-    .distinct()
-    .join(
+    ready_datasets.join(
         thresholds.where(
             F.col("sales_growth_limit").isNotNull()
             & F.col("decline_change_limit").isNotNull()
@@ -82,7 +100,8 @@ if uncovered.take(1):
     raise ValueError("Rules v1 requires development thresholds for every dataset.")
 
 signals = (
-    features.join(thresholds, "dataset_id")
+    features.join(ready_datasets, "dataset_id", "left_semi")
+    .join(thresholds, "dataset_id")
     .withColumn(
         "evaluation_period",
         F.when(F.col("simulation_day").between(36, 180), "development")

@@ -1,4 +1,5 @@
 # Databricks notebook source
+# ruff: noqa: E402
 # MAGIC %md
 # MAGIC # Train and compare merchant risk models
 # MAGIC Run after Gold features, rules scoring, and fraud labels. Train on development,
@@ -511,6 +512,7 @@ with mlflow.start_run(run_name=f"merchant-review-{dataset_id}") as comparison:
             "evidence_delta_version": evidence_version,
             "source_commit": source_commit or "not supplied",
             "training_weights": "balanced",
+            "test_outcome_end": test["outcome_end"].max().date().isoformat(),
         }
     )
     mlflow.log_dict(
