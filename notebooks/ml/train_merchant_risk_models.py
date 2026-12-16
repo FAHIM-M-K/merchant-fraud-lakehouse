@@ -4,10 +4,12 @@
 # MAGIC Run after Gold features, rules scoring, and fraud labels. Train on development,
 # MAGIC choose on validation, and compare the locked policy with rules on test.
 # MAGIC This is a separate training workflow, run against one synthetic dataset at a time.
+# MAGIC Databricks already provides scikit-learn (including logistic regression)
+# MAGIC and the MLflow client. The install cell adds the three extra model libraries.
 
 # COMMAND ----------
 
-# MAGIC %pip install mlflow==3.6.0 scikit-learn==1.7.2 xgboost==3.1.2 lightgbm==4.6.0 catboost==1.2.8
+# MAGIC %pip install xgboost==3.1.2 lightgbm==4.6.0 catboost==1.2.8
 
 # COMMAND ----------
 
@@ -324,6 +326,24 @@ def read_evidence(split):
     return links
 
 
+def review_queue_metrics(reviews, positive_reviews, eligible_positive_days):
+    """Measure decisions made under the daily capacity and cooldown."""
+    metrics = {
+        "reviews": reviews,
+        "positive_reviews": positive_reviews,
+        "false_alerts": reviews - positive_reviews,
+        "missed_positive_days": eligible_positive_days - positive_reviews,
+        "eligible_positive_days": eligible_positive_days,
+    }
+    if reviews:
+        metrics["review_precision"] = positive_reviews / reviews
+    if eligible_positive_days:
+        metrics["review_recall"] = positive_reviews / eligible_positive_days
+    if reviews + eligible_positive_days:
+        metrics["review_f1"] = 2 * positive_reviews / (reviews + eligible_positive_days)
+    return metrics
+
+
 def calculate_metrics(split, scores, links):
     scored = split[KEY + ["fraud_label"]].copy()
     scored["score"] = scores
@@ -334,15 +354,15 @@ def calculate_metrics(split, scores, links):
         selected_links.drop_duplicates(dispute_key)["amount_cents"].sum()
     )
     eligible_cents = int(links.drop_duplicates(dispute_key)["amount_cents"].sum())
-    true_positives = int(selected["fraud_label"].sum())
     metrics = {
+        **review_queue_metrics(
+            len(selected),
+            int(selected["fraud_label"].sum()),
+            int(scored["fraud_label"].sum()),
+        ),
         "average_precision": float(
             average_precision_score(scored["fraud_label"], scores)
         ),
-        "reviews": len(selected),
-        "positive_reviews": true_positives,
-        "false_alerts": len(selected) - true_positives,
-        "review_precision": true_positives / len(selected),
         "covered_principal_cents": covered_cents,
         "eligible_principal_cents": eligible_cents,
     }

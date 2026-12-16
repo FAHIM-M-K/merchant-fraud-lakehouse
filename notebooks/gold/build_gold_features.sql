@@ -83,7 +83,7 @@ SELECT w.*, s.next_payout_cents, d.first_date,
 FROM merchant_windows w
 JOIN schedules s USING (dataset_id, merchant_id, score_date)
 JOIN committed_dates d USING (dataset_id)
-WHERE w.score_date BETWEEN date_add(d.first_date, 35) AND date_add(d.first_date, 364);
+WHERE w.score_date BETWEEN date_add(d.first_date, 35) AND d.last_date;
 
 -- COMMAND ----------
 

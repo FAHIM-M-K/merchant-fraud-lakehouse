@@ -49,7 +49,8 @@ SELECT f.dataset_id, f.merchant_id, f.score_date, f.cutoff_at, f.simulation_day,
             WHEN f.simulation_day BETWEEN 301 AND 365 THEN 'test'
             ELSE 'gap' END AS evaluation_period
 FROM merchant_risk_features f
-LEFT JOIN coverage c USING (dataset_id);
+LEFT JOIN coverage c USING (dataset_id)
+WHERE f.simulation_day BETWEEN 36 AND 365;
 
 -- COMMAND ----------
 
