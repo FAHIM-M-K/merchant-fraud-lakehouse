@@ -43,9 +43,8 @@ jobs:
       - uses: databricks/setup-cli@main
         with:
           version: '1.21.0'
-      - name: Validate the Databricks connection and bundle
+      - name: Get a scoped Databricks OAuth token
         env:
-          DATABRICKS_AUTH_TYPE: oauth-m2m
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
@@ -53,14 +52,26 @@ jobs:
           : "${DATABRICKS_HOST:?Set the DATABRICKS_HOST repository secret}"
           : "${DATABRICKS_CLIENT_ID:?Set the DATABRICKS_CLIENT_ID repository secret}"
           : "${DATABRICKS_CLIENT_SECRET:?Set the DATABRICKS_CLIENT_SECRET repository secret}"
+          if ! response=$(curl --silent --show-error --fail-with-body --proto '=https' \
+            --max-time 30 --user "$DATABRICKS_CLIENT_ID:$DATABRICKS_CLIENT_SECRET" \
+            --data 'grant_type=client_credentials' --data-urlencode 'scope=jobs workspace' \
+            "${DATABRICKS_HOST%/}/oidc/v1/token"); then
+            printf '%s' "$response" | jq -r '.error // "OAuth token request failed"' >&2
+            exit 1
+          fi
+          token=$(printf '%s' "$response" | jq -er '.access_token | strings | select(length > 0)')
+          echo "::add-mask::$token"
+          # Use the CLI's pre-issued bearer-token mode to avoid minting an all-apis token.
+          printf 'DATABRICKS_TOKEN=%s\nDATABRICKS_AUTH_TYPE=pat\n' "$token" >> "$GITHUB_ENV"
+      - name: Validate the Databricks connection and bundle
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+        run: |
           databricks current-user me > /dev/null
           databricks workspace list / > /dev/null
           databricks bundle validate --target prod --strict
       - name: Deploy the bundle
         if: vars.DATABRICKS_DEPLOY_ENABLED == 'true'
         env:
-          DATABRICKS_AUTH_TYPE: oauth-m2m
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
-          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
         run: databricks bundle deploy --target prod
