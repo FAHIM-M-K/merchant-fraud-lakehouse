@@ -79,7 +79,7 @@ if policy == "rules" or limit <= 0 or cooldown < 0:
 
 def latest_snapshot(table):
     name = f"{GOLD}.{table}"
-    return int(spark.sql(f"DESCRIBE HISTORY {name} LIMIT 1").first()["version"])
+    return spark.sql(f"DESCRIBE HISTORY {name} LIMIT 1").first()
 
 
 def at_version(table, version):
@@ -165,9 +165,11 @@ def daily_inputs(table):
     if latest == day:
         print(f"Daily queue already written for {dataset_id} on {day}.")
         return None
-    if not spark.catalog.tableExists(f"{GOLD}.merchant_feature_coverage") or not (
-        spark.table(f"{GOLD}.merchant_feature_coverage")
-        .where((F.col("dataset_id") == dataset_id) & (F.col("last_date") >= day))
+    report = latest_snapshot("fact_merchant_daily")
+    features = latest_snapshot("merchant_risk_features")
+    if features["timestamp"] < report["timestamp"] or not (
+        at_version("fact_merchant_daily", report["version"])
+        .where((F.col("dataset_id") == dataset_id) & (F.col("business_date") == day))
         .take(1)
     ):
         raise ValueError(
@@ -181,7 +183,7 @@ def daily_inputs(table):
         .groupBy("merchant_id")
         .agg(F.max("score_date").alias("last_review"))
     )
-    version = latest_snapshot("merchant_risk_features")
+    version = features["version"]
     source = at_version("merchant_risk_features", version).where(
         (F.col("dataset_id") == dataset_id) & (F.col("score_date") == day)
     )

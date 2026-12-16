@@ -15,15 +15,23 @@ policy_version = "rules_v1"
 # COMMAND ----------
 
 # MAGIC %sql
+# MAGIC CREATE OR REPLACE TEMP VIEW rules_ready_datasets AS
+# MAGIC SELECT f.dataset_id
+# MAGIC FROM payment_risk.fraud_gold.fact_merchant_daily f
+# MAGIC JOIN payment_risk.fraud_gold.committed_dates d USING (dataset_id)
+# MAGIC GROUP BY f.dataset_id, d.first_date
+# MAGIC HAVING datediff(max(f.business_date), d.first_date) >= 179;
+
+# COMMAND ----------
+
+# MAGIC %sql
 # MAGIC CREATE OR REPLACE TEMP VIEW rules_development_thresholds AS
 # MAGIC SELECT f.dataset_id, count(*) AS development_rows,
 # MAGIC        percentile_approx(f.sales_growth, 0.90) AS sales_growth_limit,
 # MAGIC        percentile_approx(f.decline_rate_change, 0.90) AS decline_change_limit
 # MAGIC FROM payment_risk.fraud_gold.merchant_risk_features f
-# MAGIC JOIN payment_risk.fraud_gold.merchant_feature_coverage c USING (dataset_id)
-# MAGIC JOIN payment_risk.fraud_gold.committed_dates d USING (dataset_id)
-# MAGIC WHERE datediff(c.last_date, d.first_date) >= 179
-# MAGIC   AND f.simulation_day BETWEEN 36 AND 180 AND NOT f.short_history
+# MAGIC JOIN rules_ready_datasets d USING (dataset_id)
+# MAGIC WHERE f.simulation_day BETWEEN 36 AND 180 AND NOT f.short_history
 # MAGIC GROUP BY f.dataset_id;
 
 # COMMAND ----------
@@ -78,12 +86,7 @@ def replay_reviews(candidates):
 
 features = spark.table(f"{gold}.merchant_risk_features")
 thresholds = spark.table(f"{gold}.rules_v1_thresholds")
-ready_datasets = spark.sql(f"""
-    SELECT c.dataset_id
-    FROM {gold}.merchant_feature_coverage c
-    JOIN {gold}.committed_dates d USING (dataset_id)
-    WHERE datediff(c.last_date, d.first_date) >= 179
-""")
+ready_datasets = spark.table("rules_ready_datasets")
 if not ready_datasets.take(1):
     raise ValueError("Complete development days 1 through 180 before freezing thresholds.")
 uncovered = (

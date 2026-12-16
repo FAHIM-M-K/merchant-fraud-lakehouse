@@ -216,11 +216,3 @@ FROM (
 -- COMMAND ----------
 
 SELECT eligibility, count(*) AS merchant_days FROM payout_review_cohort GROUP BY eligibility ORDER BY eligibility;
-
--- COMMAND ----------
-
--- Publish coverage after feature validation. A completed day may have zero eligible merchants.
-CREATE OR REPLACE TABLE merchant_feature_coverage USING DELTA AS
-SELECT dataset_id, max(business_date) AS last_date
-FROM fact_merchant_daily
-GROUP BY dataset_id;
