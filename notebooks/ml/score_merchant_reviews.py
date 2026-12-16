@@ -4,16 +4,16 @@
 # MAGIC Replay reproduces the model run on its pinned historical features.
 # MAGIC Daily mode scores one completed cutoff and keeps review history in Delta.
 # MAGIC Use one job writer. The model includes the preprocessing used in training.
-# MAGIC Run All replays the pinned demo model by default.
-# MAGIC Daily jobs must pass an explicit model_uri task parameter.
+# MAGIC Edit the scoring settings at the top of this file in your local checkout,
+# MAGIC sync the Databricks Git folder, and run the notebook.
 
 # COMMAND ----------
 
-REPLAY_MODEL_URI = "models:/m-58e98abb264749b09e9f2e2f199fc5f9"
-dbutils.widgets.dropdown("mode", "replay", ["replay", "daily"])
-dbutils.widgets.text("dataset_id", "merchant_full_42")
-dbutils.widgets.text("model_uri", "")
-dbutils.widgets.text("score_date", "")
+# Scoring settings
+MODE = "daily"  # "replay" for the held-out test period or "daily" for one cutoff.
+DATASET_ID = "merchant_full_42"
+MODEL_URI = "models:/m-58e98abb264749b09e9f2e2f199fc5f9"
+SCORE_DATE = ""  # Keep blank for replay or to use the latest committed day in daily mode.
 
 # COMMAND ----------
 
@@ -30,34 +30,30 @@ KEY = ["dataset_id", "merchant_id", "score_date"]
 spark.sql("SET TIME ZONE 'UTC'")
 
 
-def resolve_model_uri(value, mode):
+def resolve_model_uri(value):
     uri = value.strip().strip("`").strip()
-    if not uri:
-        if mode == "replay":
-            return REPLAY_MODEL_URI
-        raise ValueError("Set model_uri to the approved model for daily scoring.")
     # Accept a model ID copied from MLflow or a URI copied from escaped Markdown.
     uri = uri.replace(r"models\:/", "models:/", 1)
     if uri.startswith("m-"):
         uri = f"models:/{uri}"
     if not uri.startswith("models:/m-") or not uri.removeprefix("models:/m-"):
         raise ValueError(
-            "Enter a logged MLflow model ID. In replay mode, leave it blank to use the demo model."
+            "Set MODEL_URI to a logged MLflow model ID or a models:/ URI."
         )
     return uri
 
 
-mode = dbutils.widgets.get("mode")
-dataset_id = dbutils.widgets.get("dataset_id").strip()
-model_uri = resolve_model_uri(dbutils.widgets.get("model_uri"), mode)
-requested_date = dbutils.widgets.get("score_date").strip()
+mode = MODE.strip()
+dataset_id = DATASET_ID.strip()
+model_uri = resolve_model_uri(MODEL_URI)
+requested_date = SCORE_DATE.strip()
+if mode not in {"replay", "daily"}:
+    raise ValueError('Set MODE to "replay" or "daily".')
 if not dataset_id:
-    raise ValueError(
-        "Set dataset_id in the notebook widget or Lakeflow task parameters."
-    )
+    raise ValueError("Set DATASET_ID to the dataset you want to score.")
 if mode == "replay" and requested_date:
     raise ValueError(
-        "Leave score_date blank to reproduce the model's full held-out replay."
+        "Leave SCORE_DATE blank to reproduce the model's full held-out replay."
     )
 
 model_info = mlflow.models.get_model_info(model_uri)
