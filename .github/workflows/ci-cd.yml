@@ -2,8 +2,6 @@ name: Pipeline CI and delivery
 
 on:
   push:
-    branches-ignore:
-      - databricks-release
   pull_request:
 
 permissions:
@@ -35,18 +33,31 @@ jobs:
     needs: checks
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    concurrency:
+      group: databricks-bundle-prod
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-      - name: Promote the tested commit
-        shell: bash
+          persist-credentials: false
+      - uses: databricks/setup-cli@main
+        with:
+          version: '1.21.0'
+      - name: Validate the Databricks connection and bundle
+        env:
+          DATABRICKS_AUTH_TYPE: oauth-m2m
+          DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
         run: |
-          git fetch --no-tags origin refs/heads/main
-          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
-            echo 'A newer main commit is available. Its own CI run will decide whether to promote it.'
-            exit 0
-          fi
-          git push origin "$GITHUB_SHA:refs/heads/databricks-release"
+          databricks current-user me > /dev/null
+          databricks workspace list / > /dev/null
+          databricks bundle validate --target prod --strict
+      - name: Deploy the bundle
+        if: vars.DATABRICKS_DEPLOY_ENABLED == 'true'
+        env:
+          DATABRICKS_AUTH_TYPE: oauth-m2m
+          DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+        run: databricks bundle deploy --target prod

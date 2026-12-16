@@ -1,0 +1,54 @@
+bundle:
+  name: merchant-fraud-lakehouse
+
+sync:
+  exclude:
+    - ".github/**"
+    - "dashboard/**"
+    - "*.pbix"
+    - "scripts/**"
+    - "sql/**"
+    - "src/**"
+    - "tests/**"
+
+resources:
+  jobs:
+    daily_review:
+      name: Merchant fraud daily review (Bundle)
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: bronze
+          notebook_task:
+            notebook_path: ./notebooks/bronze/ingest_bronze.py
+        - task_key: silver_events
+          depends_on:
+            - task_key: bronze
+          notebook_task:
+            notebook_path: ./notebooks/silver/transform_silver_events.py
+        - task_key: silver_reconciliation
+          depends_on:
+            - task_key: silver_events
+          notebook_task:
+            notebook_path: ./notebooks/silver/reconcile_silver.sql
+        - task_key: gold_reporting
+          depends_on:
+            - task_key: silver_reconciliation
+          notebook_task:
+            notebook_path: ./notebooks/gold/build_gold_reporting.sql
+        - task_key: gold_features
+          depends_on:
+            - task_key: gold_reporting
+          notebook_task:
+            notebook_path: ./notebooks/gold/build_gold_features.sql
+        - task_key: daily_scoring
+          depends_on:
+            - task_key: gold_features
+          notebook_task:
+            notebook_path: ./notebooks/ml/score_merchant_reviews.py
+
+targets:
+  prod:
+    default: true
+    mode: production
+    git:
+      branch: main

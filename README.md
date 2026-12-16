@@ -25,7 +25,7 @@ Payment providers can face losses when unauthorized charges are reported after a
 
 ## CI/CD
 
-GitHub Actions runs linting and two pipeline tests. A passing push to `main` is promoted to `databricks-release`, the Git source branch for the Databricks job. The job uses one commit for all tasks in each run.
+GitHub Actions runs linting and two pipeline tests. On `main`, it validates the Databricks Bundle and deploys the daily job when deployment is enabled.
 
 ## Repository layout
 
