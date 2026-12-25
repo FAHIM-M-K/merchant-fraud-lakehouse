@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import unittest
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -97,3 +98,18 @@ class PipelineChecks(unittest.TestCase):
             [(None, False, True), (1, True, False), (2, False, False), (1, True, False)],
         )
         self.assertEqual(history, {"repeat": next_day, "fresh": boundary})
+
+    def test_review_capacity_replays_its_own_cooldowns(self):
+        (review_indices,) = notebook_functions(
+            "notebooks/ml/train_merchant_risk_models.py",
+            ("review_indices",),
+            Counter=Counter,
+            REVIEW_LIMIT=10,
+            COOLDOWN_DAYS=30,
+        )
+        day = date(2026, 2, 13)
+        tomorrow = day + timedelta(days=1)
+        rows = [(0, day, "a"), (1, day, "b"), (2, tomorrow, "b"), (3, tomorrow, "c")]
+        self.assertEqual(list(review_indices(rows, 1)), [0, 2])
+        self.assertEqual(list(review_indices(rows, 2)), [0, 1, 3])
+        self.assertEqual(list(review_indices(rows)), [0, 1, 3])

@@ -44,6 +44,7 @@ RULES_VERSION = "rules_v1"
 SEED = 42
 MAX_ROWS = 500_000
 REVIEW_LIMIT = 10
+REVIEW_CAPACITIES = (REVIEW_LIMIT, 25, 50, 100)
 COOLDOWN_DAYS = 30
 KEY = ["dataset_id", "merchant_id", "score_date"]
 PERIODS = {
@@ -262,12 +263,12 @@ for earlier, later in zip(
 # COMMAND ----------
 
 
-def review_indices(ordered_rows):
+def review_indices(ordered_rows, review_limit=REVIEW_LIMIT):
     last_review = {}
     day_counts = Counter()
     for index, day, merchant in ordered_rows:
         previous = last_review.get(merchant)
-        if day_counts[day] == REVIEW_LIMIT or (
+        if day_counts[day] >= review_limit or (
             previous is not None and (day - previous).days <= COOLDOWN_DAYS
         ):
             continue
@@ -276,12 +277,16 @@ def review_indices(ordered_rows):
         yield index
 
 
-def select_reviews(scored, score_column):
+def select_reviews(scored, score_column, review_limit=REVIEW_LIMIT):
     ordered = scored.sort_values(
         ["score_date", score_column, "merchant_id"], ascending=[True, False, True]
     )
     return scored.index.isin(
-        list(review_indices(ordered[["score_date", "merchant_id"]].itertuples()))
+        list(
+            review_indices(
+                ordered[["score_date", "merchant_id"]].itertuples(), review_limit
+            )
+        )
     )
 
 
@@ -345,10 +350,10 @@ def review_queue_metrics(reviews, positive_reviews, eligible_positive_days):
     return metrics
 
 
-def calculate_metrics(split, scores, links):
+def calculate_metrics(split, scores, links, review_limit=REVIEW_LIMIT):
     scored = split[KEY + ["fraud_label"]].copy()
     scored["score"] = scores
-    selected = scored.loc[select_reviews(scored, "score")]
+    selected = scored.loc[select_reviews(scored, "score", review_limit)]
     selected_links = links.merge(selected[KEY], on=KEY, how="inner")
     dispute_key = ["dataset_id", "dispute_id"]
     covered_cents = int(
@@ -370,6 +375,15 @@ def calculate_metrics(split, scores, links):
     if eligible_cents:
         metrics["value_coverage"] = covered_cents / eligible_cents
     return metrics, selected
+
+
+def compare_capacities(period, policy, split, scores, links, default_metrics):
+    """Replay each budget independently; its selections affect future cooldowns."""
+    for limit in REVIEW_CAPACITIES:
+        metrics = default_metrics
+        if limit != REVIEW_LIMIT:
+            metrics, _ = calculate_metrics(split, scores, links, limit)
+        yield {"period": period, "policy": policy, "daily_limit": limit, **metrics}
 
 
 def log_curve(split, probabilities, name):
@@ -490,6 +504,7 @@ mlflow.set_experiment(f"/Users/{user}/merchant-fraud-model-selection")
 mlflow.autolog(disable=True)
 
 summary = []
+capacity_summary = []
 winner = "rules"
 winner_model = None
 rules_metrics, _ = calculate_metrics(
@@ -504,6 +519,7 @@ with mlflow.start_run(run_name=f"merchant-review-{dataset_id}") as comparison:
             "label_version": LABEL_VERSION,
             "rules_version": RULES_VERSION,
             "review_limit": REVIEW_LIMIT,
+            "comparison_capacities": ",".join(map(str, REVIEW_CAPACITIES)),
             "cooldown_days": COOLDOWN_DAYS,
             "random_seed": SEED,
             "features_delta_version": feature_version,
@@ -536,6 +552,16 @@ with mlflow.start_run(run_name=f"merchant-review-{dataset_id}") as comparison:
     ]:
         result, _ = calculate_metrics(validation, validation[column], validation_links)
         summary.append({"period": "validation", "policy": name, **result})
+        capacity_summary.extend(
+            compare_capacities(
+                "validation",
+                name,
+                validation,
+                validation[column],
+                validation_links,
+                result,
+            )
+        )
         log_metrics(f"validation_{name}", result)
 
     for name, estimator in estimators.items():
@@ -556,6 +582,16 @@ with mlflow.start_run(run_name=f"merchant-review-{dataset_id}") as comparison:
             probabilities = pipeline.predict_proba(validation[RAW_FEATURES])[:, 1]
             result, _ = calculate_metrics(validation, probabilities, validation_links)
             summary.append({"period": "validation", "policy": name, **result})
+            capacity_summary.extend(
+                compare_capacities(
+                    "validation",
+                    name,
+                    validation,
+                    probabilities,
+                    validation_links,
+                    result,
+                )
+            )
             log_metrics("validation", result)
             log_curve(validation, probabilities, "validation")
             # Exact ties preserve rules, then the earlier, simpler candidate.
@@ -605,6 +641,9 @@ with mlflow.start_run(run_name=f"merchant-review-{dataset_id}") as comparison:
         result, selected = calculate_metrics(test, probabilities, test_links)
         log_metrics(f"test_{name}", result)
         summary.append({"period": "test", "policy": name, **result})
+        capacity_summary.extend(
+            compare_capacities("test", name, test, probabilities, test_links, result)
+        )
         if name == winner:
             report = test[KEY + ["fraud_label"]].copy()
             report["score"] = probabilities
@@ -625,6 +664,9 @@ with mlflow.start_run(run_name=f"merchant-review-{dataset_id}") as comparison:
 
     results = pd.DataFrame(summary)
     mlflow.log_table(results, artifact_file="policy_comparison.json")
+    mlflow.log_table(
+        pd.DataFrame(capacity_summary), artifact_file="review_capacity_comparison.json"
+    )
     print(f"MLflow comparison run: {comparison.info.run_id}")
     print(f"Policy selected on validation: {winner}")
     if model_uri is not None:

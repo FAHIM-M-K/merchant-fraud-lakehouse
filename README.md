@@ -13,7 +13,7 @@ Payment providers can face losses when unauthorized charges are reported after a
 1. **Bronze** loads new batches into Delta Lake and tracks which releases have been processed.
 2. **Silver** validates events, quarantines invalid records, and tracks merchant history with SCD Type 2.
 3. **Gold** builds merchant features using data available at each scoring cutoff. Models are evaluated against a rules baseline on chronological splits and tracked in MLflow.
-4. **Daily scoring** ranks eligible merchants and selects up to 10 for review, with a 30-day cooldown. Power BI displays the queue, scheduled payouts, and merchant signals.
+4. **Daily scoring** ranks all eligible merchants and selects up to 10 under the daily policy, with a 30-day cooldown. Power BI lets analysts explore a larger shortlist without changing the policy or cooldowns.
 
 ## Results
 
